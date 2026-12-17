@@ -5,14 +5,33 @@ A super simple FastAPI application that allows students to view and sign up
 for extracurricular activities at Mergington High School.
 """
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import RedirectResponse
+import hashlib
+import json
 import os
 from pathlib import Path
+import secrets
 
 app = FastAPI(title="Mergington High School API",
               description="API for viewing and signing up for extracurricular activities")
+
+admin_sessions = set()
+teachers_file = Path(__file__).parent / "teachers.json"
+
+
+def get_teachers():
+    if not teachers_file.exists():
+        return {}
+    with open(teachers_file, "r", encoding="utf-8") as file:
+        return json.load(file)
+
+
+def require_admin(x_admin_token: str | None = Header(default=None)):
+    if x_admin_token not in admin_sessions:
+        raise HTTPException(status_code=401, detail="Teacher login required")
+
 
 # Mount the static files directory
 current_dir = Path(__file__).parent
@@ -88,8 +107,33 @@ def get_activities():
     return activities
 
 
+@app.post("/login")
+def login(username: str, password: str):
+    teachers = get_teachers()
+    password_hash = hashlib.sha256(password.encode("utf-8")).hexdigest()
+    if teachers.get(username) != password_hash:
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+
+    token = secrets.token_urlsafe(32)
+    admin_sessions.add(token)
+    return {"token": token, "username": username}
+
+
+@app.post("/logout")
+def logout(x_admin_token: str | None = Header(default=None)):
+    admin_sessions.discard(x_admin_token)
+    return {"message": "Logged out"}
+
+
+@app.get("/admin/status")
+def admin_status(x_admin_token: str | None = Header(default=None)):
+    return {"authenticated": x_admin_token in admin_sessions}
+
+
 @app.post("/activities/{activity_name}/signup")
-def signup_for_activity(activity_name: str, email: str):
+def signup_for_activity(activity_name: str, email: str,
+                        x_admin_token: str | None = Header(default=None)):
+    require_admin(x_admin_token)
     """Sign up a student for an activity"""
     # Validate activity exists
     if activity_name not in activities:
@@ -111,7 +155,9 @@ def signup_for_activity(activity_name: str, email: str):
 
 
 @app.delete("/activities/{activity_name}/unregister")
-def unregister_from_activity(activity_name: str, email: str):
+def unregister_from_activity(activity_name: str, email: str,
+                             x_admin_token: str | None = Header(default=None)):
+    require_admin(x_admin_token)
     """Unregister a student from an activity"""
     # Validate activity exists
     if activity_name not in activities:
